@@ -1,0 +1,293 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Lingarr 1.5.0, a self-hosted
+    # subtitle translation service
+    # for movie and TV libraries,
+    # packaged unmodified from the
+    # upstream author's Docker Hub
+    # image lingarr/lingarr:1.5.0,
+    # version-pinned for amd64 and
+    # arm64 (verified from the
+    # Docker Hub API), not latest.
+    # Licence: AGPL-3.0 (upstream
+    # LICENSE bundled verbatim as
+    # upstream-LICENSE.txt); Lingarr
+    # is a project of the Lingarr
+    # contributors. No external
+    # database is needed: this
+    # package selects the built-in
+    # SQLite database
+    # (DB_CONNECTION=sqlite), and
+    # the main database, the
+    # Hangfire job database and the
+    # data-protection encryption
+    # keys all stay in the app data
+    # folder (verified live). No
+    # translation backend is
+    # configured by default, so
+    # nothing is translated until
+    # you add one in Settings (see
+    # the third-party disclosure
+    # below).
+    image: lingarr/lingarr:1.5.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # Three mounts, all subfolders
+    # of the one app data folder:
+    # config/ is /app/config in the
+    # container (local.db and
+    # Hangfire.db SQLite databases,
+    # keys/ data-protection
+    # encryption keys,
+    # admin-password.txt, and the
+    # optional ffmpeg download),
+    # movies/ is /movies and tv/
+    # is /tv. Put the movie and TV
+    # files with their subtitle
+    # files into the movies/ and
+    # tv/ subfolders of the app
+    # data folder; translated
+    # subtitles are written next to
+    # the originals there. Media
+    # that stays in other NAS
+    # folders is not visible to
+    # this package. Privacy:
+    # deleting the app data folder
+    # deletes the databases, keys,
+    # settings, media copies and
+    # logs together.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data/config:/app/config
+      - /Volume1/DockerAppData/__APP_ID__/data/movies:/movies
+      - /Volume1/DockerAppData/__APP_ID__/data/tv:/tv
+    # Web UI and API:
+    # <NAS>:18632/ (9876 inside
+    # the container). No other
+    # port is published.
+    # Authentication, verified
+    # live: there is no default
+    # account and no fixed
+    # password. On first start the
+    # wrapper below generates a
+    # random administrator
+    # password into
+    # config/admin-password.txt
+    # (mode 600) in the app data
+    # folder, creates the admin
+    # account and completes the
+    # onboarding with
+    # authentication enabled while
+    # the app listens on loopback
+    # only, and only then starts
+    # it on the published port
+    # with AUTH_ENABLED=true. Log
+    # in as admin with the password
+    # from that file, then change
+    # the password in Settings and
+    # delete the file. The API key
+    # is empty until you generate
+    # one in Settings. The
+    # connection is unencrypted
+    # HTTP, so use it only on a
+    # trusted LAN and never
+    # publish port 18632 directly
+    # to the internet.
+    ports:
+      - "18632:9876"
+    # No secret is written in this
+    # file; the administrator
+    # password is generated per
+    # installation into the app
+    # data folder (mode 600) and
+    # never appears in the
+    # container log (verified
+    # live). AUTH_ENABLED is
+    # deliberately not set here:
+    # upstream applies it to the
+    # settings database at every
+    # start, and with it set before
+    # the first account exists the
+    # signup endpoint refuses to
+    # create that account
+    # (verified live), so the
+    # wrapper exports
+    # AUTH_ENABLED=true only after
+    # the bootstrap below.
+    # Telemetry is forced off
+    # (TELEMETRY_ENABLED=false).
+    # Third-party API disclosure:
+    # by default this package makes
+    # no external connections.
+    # Connections happen only for
+    # features you configure
+    # yourself: subtitle text is
+    # sent to the translation
+    # service you add (a
+    # self-hosted LibreTranslate or
+    # LocalAI/Ollama endpoint you
+    # point it at, or a cloud
+    # provider such as OpenAI,
+    # Anthropic, Gemini, DeepSeek,
+    # Mistral, xAI, DeepL, Google,
+    # Bing, Microsoft or Yandex,
+    # with the API key you enter);
+    # the optional Radarr and
+    # Sonarr integrations talk to
+    # the instances and API keys
+    # you configure; and enabling
+    # embedded-subtitle extraction
+    # downloads ffmpeg (about
+    # 220 MB) into the config
+    # folder. API keys you enter
+    # are stored encrypted with
+    # the keys in config/keys.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - HOME=/tmp
+      - ASPNETCORE_URLS=http://+:9876
+      - DB_CONNECTION=sqlite
+      - SQLITE_DB_PATH=/app/config/local.db
+      - DB_HANGFIRE_SQLITE_PATH=/app/config/Hangfire.db
+      - ENCRYPTION_KEYS=/app/config/keys
+      - TELEMETRY_ENABLED=false
+    # user: "1000:1000" runs the
+    # server unprivileged, as the
+    # upstream installation guide
+    # suggests, so files created in
+    # the app data folder stay
+    # owned by the NAS admin user.
+    # The wrapper only prepares
+    # the config and media
+    # folders, restricts the
+    # databases, encryption keys
+    # and generated password file
+    # to mode 600/700, performs the
+    # first-start bootstrap
+    # described above on loopback,
+    # and then execs the upstream
+    # entrypoint unchanged.
+    user: "1000:1000"
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        set -e
+        mkdir -p /app/config/keys /movies /tv
+        chmod 700 /app/config/keys || true
+        for f in /app/config/local.db /app/config/Hangfire.db /app/config/admin-password.txt; do
+          if [ -f "$$f" ]; then chmod 600 "$$f" || true; fi
+        done
+        for f in /app/config/keys/*; do
+          if [ -f "$$f" ]; then chmod 600 "$$f" || true; fi
+        done
+        http_req() {
+          local method="$$1" path="$$2" body="$${3:-}"
+          exec 3<>"/dev/tcp/127.0.0.1/9876" || return 1
+          if [ -n "$$body" ]; then
+            printf '%s %s HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' "$$method" "$$path" "$${#body}" "$$body" >&3
+          else
+            printf '%s %s HTTP/1.0\r\nHost: localhost\r\n\r\n' "$$method" "$$path" >&3
+          fi
+          cat <&3
+          exec 3<&- 3>&-
+        }
+        status_of() { printf '%s' "$$1" | head -n 1; }
+        if [ ! -f /app/config/.tos-bootstrapped ]; then
+          if [ ! -s /app/config/admin-password.txt ]; then
+            umask 077
+            od -An -N18 -tx1 /dev/urandom | tr -d ' \n' > /app/config/admin-password.txt
+            echo >> /app/config/admin-password.txt
+            umask 022
+          fi
+          chmod 600 /app/config/admin-password.txt
+          PW="$$(cat /app/config/admin-password.txt)"
+          ASPNETCORE_URLS=http://127.0.0.1:9876 dotnet Lingarr.Server.dll &
+          PID=$$!
+          ANY=""
+          for i in $$(seq 1 60); do
+            if ! kill -0 "$$PID" 2>/dev/null; then
+              echo "Lingarr bootstrap: server exited during first start" >&2
+              exit 1
+            fi
+            RESP="$$(http_req GET /api/auth/users/any 2>/dev/null || true)"
+            case "$$(status_of "$$RESP")" in
+              *" 200 "*) ANY="$$RESP"; break ;;
+            esac
+            sleep 2
+          done
+          if [ -z "$$ANY" ]; then
+            echo "Lingarr bootstrap: server did not answer on loopback" >&2
+            kill "$$PID" 2>/dev/null || true
+            exit 1
+          fi
+          case "$$ANY" in
+            *true*) ;;
+            *)
+              RESP="$$(http_req POST /api/auth/signup "{\"username\":\"admin\",\"password\":\"$$PW\"}" || true)"
+              case "$$(status_of "$$RESP")" in
+                *" 200 "*) ;;
+                *)
+                  echo "Lingarr bootstrap: admin signup failed" >&2
+                  kill "$$PID" 2>/dev/null || true
+                  exit 1
+                  ;;
+              esac
+              ;;
+          esac
+          RESP="$$(http_req POST /api/auth/onboarding '{"enableUserAuth":"true"}' || true)"
+          case "$$(status_of "$$RESP")" in
+            *" 200 "*|*" 409 "*) ;;
+            *)
+              echo "Lingarr bootstrap: onboarding failed" >&2
+              kill "$$PID" 2>/dev/null || true
+              exit 1
+              ;;
+          esac
+          RESP="$$(http_req POST /api/auth/login "{\"username\":\"admin\",\"password\":\"$$PW\"}" || true)"
+          case "$$(status_of "$$RESP")" in
+            *" 200 "*) ;;
+            *)
+              echo "Lingarr bootstrap: admin login check failed" >&2
+              kill "$$PID" 2>/dev/null || true
+              exit 1
+              ;;
+          esac
+          unset PW
+          touch /app/config/.tos-bootstrapped
+          kill "$$PID" 2>/dev/null || true
+          wait "$$PID" 2>/dev/null || true
+          for f in /app/config/local.db /app/config/Hangfire.db; do
+            if [ -f "$$f" ]; then chmod 600 "$$f" || true; fi
+          done
+          for f in /app/config/keys/*; do
+            if [ -f "$$f" ]; then chmod 600 "$$f" || true; fi
+          done
+        fi
+        export AUTH_ENABLED=true
+        exec dotnet Lingarr.Server.dll
+    # Healthcheck: the image ships
+    # no curl or wget (verified
+    # live), so the probe uses the
+    # bash built-in TCP client to
+    # request the authentication
+    # status route on loopback. It
+    # answers HTTP 200 before
+    # onboarding completes and 401
+    # for an unauthenticated
+    # request afterwards (verified
+    # live); either proves the
+    # server and its SQLite
+    # database are answering.
+    healthcheck:
+      test: ["CMD", "/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9876 && printf 'GET /api/auth/authenticated HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -qE ' (200|401) '"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 18632
+    protocol: http
